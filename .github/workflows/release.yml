@@ -232,13 +232,27 @@ jobs:
           # Native musl builds compile the bundled C code (SQLite) through
           # the musl-gcc driver shipped by musl-tools; the Rust musl
           # toolchain is self-contained and links without a system libc.
+          # The driver's file name varies between distro releases, so
+          # ask dpkg which file the installed package actually provides.
           if [[ "${TARGET}" == *-linux-musl ]]; then
-            cc="${TARGET/-unknown-/-}-musl-gcc"
-            if ! command -v "${cc}" >/dev/null 2>&1; then
-              echo "::error::${cc} not found; the musl-tools install failed?"
+            triple="${TARGET/-unknown-/-}"
+            cc=""
+            for candidate in "${triple}-gcc" "musl-gcc"; do
+              if command -v "${candidate}" >/dev/null 2>&1; then
+                cc="${candidate}"
+                break
+              fi
+            done
+            if [[ -z "${cc}" ]]; then
+              cc="$(dpkg -L musl-tools 2>/dev/null |
+                grep -E '/[a-z0-9_-]+(-musl)?-gcc$' | head -n1 || true)"
+            fi
+            if [[ -z "${cc}" ]]; then
+              echo "::error::no musl-gcc driver found; the musl-tools install failed?"
               exit 1
             fi
             export CC="${cc}"
+            echo "musl C compiler: ${CC}"
           fi
           cargo build --locked --release --workspace --target "${TARGET}"
           if [[ "${EXTENSION}" != ".exe" ]] \
@@ -329,6 +343,14 @@ jobs:
           name: komari-theme
           path: .komari-theme
 
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ needs.version.outputs.tag }}-amd64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -338,7 +360,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
-          tags: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-amd64
+          tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             KOMARI_VERSION=${{ needs.version.outputs.tag }}
             KOMARI_VERSION_HASH=${{ needs.version.outputs.hash }}
@@ -356,7 +378,8 @@ jobs:
             echo "::error::no asset reference found in .komari-theme/dist/index.html"
             exit 1
           fi
-          cid="$(docker create ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-amd64)"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${{ needs.version.outputs.tag }}-amd64"
+          cid="$(docker create "${image}")"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker cp "$cid:/usr/local/bin/komari" "$RUNNER_TEMP/komari-image"
           if ! grep -a -q "$marker" "$RUNNER_TEMP/komari-image"; then
@@ -383,6 +406,14 @@ jobs:
           name: komari-theme
           path: .komari-theme
 
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ needs.version.outputs.tag }}-arm64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -392,7 +423,7 @@ jobs:
           context: .
           push: true
           platforms: linux/arm64
-          tags: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-arm64
+          tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             KOMARI_VERSION=${{ needs.version.outputs.tag }}
             KOMARI_VERSION_HASH=${{ needs.version.outputs.hash }}
@@ -419,7 +450,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          repo="ghcr.io/${GITHUB_REPOSITORY}"
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
           tag="${{ needs.version.outputs.tag }}"
           # Both architectures were built and pushed natively on their own
           # runners; merge them into the release tag and `latest` without
