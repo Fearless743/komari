@@ -176,9 +176,11 @@ jobs:
             target: x86_64-apple-darwin
             extension: ""
           - name: darwin-arm64
-            # Native arm64 macOS runner instead of cross-compiling from
-            # Intel.
-            os: macos-14
+            # The macOS arm64 hosted runner pool is unavailable for this
+            # repository (jobs get cancelled before starting), so build on
+            # the Intel runner instead. aarch64-apple-darwin is a same-OS
+            # target: cargo cross-compiles in-process, no emulation.
+            os: macos-15-intel
             target: aarch64-apple-darwin
             extension: ""
           - name: windows-amd64
@@ -343,6 +345,13 @@ jobs:
           name: komari-theme
           path: .komari-theme
 
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -405,6 +414,13 @@ jobs:
         with:
           name: komari-theme
           path: .komari-theme
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract image metadata
         id: meta

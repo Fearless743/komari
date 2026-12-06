@@ -176,11 +176,13 @@ Release artifacts use these targets:
 | `komari-linux-amd64` | `x86_64-unknown-linux-musl` | Ubuntu (native) |
 | `komari-linux-arm64` | `aarch64-unknown-linux-musl` | Ubuntu arm64 (native) |
 | `komari-darwin-amd64` | `x86_64-apple-darwin` | macOS Intel (native) |
-| `komari-darwin-arm64` | `aarch64-apple-darwin` | macOS arm64 (native) |
+| `komari-darwin-arm64` | `aarch64-apple-darwin` | macOS Intel (same-OS cross) |
 | `komari-windows-amd64.exe` | `x86_64-pc-windows-msvc` | Windows (native) |
 
-Every matrix entry builds **natively on its target architecture**: no `cross`
-containers, no QEMU emulation. The Docker image follows the same rule —
+Every matrix entry builds without containers or emulation: Linux runs
+natively on its target architecture, and darwin-arm64 is a same-OS cargo
+cross-compile on the Intel runner (the macOS arm64 hosted pool is
+unavailable for this repository). The Docker image follows the same rule —
 `linux/amd64` and `linux/arm64` are built on their own runners and merged
 into one multi-arch manifest (see below).
 
