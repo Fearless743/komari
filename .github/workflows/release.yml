@@ -451,6 +451,7 @@ jobs:
   docker-merge:
     name: Docker manifest (multi-arch)
     needs:
+      - version
       - docker-amd64
       - docker-arm64
     runs-on: ubuntu-latest
