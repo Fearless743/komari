@@ -173,29 +173,32 @@ Release artifacts use these targets:
 
 | Artifact | Target | Runner |
 | --- | --- | --- |
-| `komari-linux-amd64` | `x86_64-unknown-linux-musl` | Ubuntu + `cross` |
-| `komari-linux-arm64` | `aarch64-unknown-linux-musl` | Ubuntu + `cross` |
-| `komari-darwin-amd64` | `x86_64-apple-darwin` | macOS 14 |
-| `komari-darwin-arm64` | `aarch64-apple-darwin` | macOS 14 |
-| `komari-windows-amd64.exe` | `x86_64-pc-windows-msvc` | Windows Server |
+| `komari-linux-amd64` | `x86_64-unknown-linux-musl` | Ubuntu (native) |
+| `komari-linux-arm64` | `aarch64-unknown-linux-musl` | Ubuntu arm64 (native) |
+| `komari-darwin-amd64` | `x86_64-apple-darwin` | macOS Intel (native) |
+| `komari-darwin-arm64` | `aarch64-apple-darwin` | macOS arm64 (native) |
+| `komari-windows-amd64.exe` | `x86_64-pc-windows-msvc` | Windows (native) |
 
-The Rust Linux release artifacts target musl so they are self-contained. This
-is not identical to the Go release workflow: Go's `release.yml` built
-linux/amd64 with CGO/glibc, other Linux architectures with CGO disabled, and
-used Zig/musl only for the Docker image. `cross`
-(https://github.com/cross-rs/cross) supplies the musl toolchain and runs the
-build in a container:
+Every matrix entry builds **natively on its target architecture**: no `cross`
+containers, no QEMU emulation. The Docker image follows the same rule —
+`linux/amd64` and `linux/arm64` are built on their own runners and merged
+into one multi-arch manifest (see below).
+
+The Rust Linux release artifacts target musl so they are self-contained
+(static-pie, no system libc dependency). This is not identical to the Go
+release workflow: Go's `release.yml` built linux/amd64 with CGO/glibc, other
+Linux architectures with CGO disabled, and used Zig/musl only for the Docker
+image. The native musl build needs the `musl-gcc` driver from
+`musl-tools` for the bundled C code (SQLite); the Rust musl toolchain itself
+is self-contained and links without emulation:
 
 ```sh
-cargo install cross --locked
-TARGET=aarch64-unknown-linux-musl ./scripts/build.sh
-# or:
-cross build --locked --release --workspace --target aarch64-unknown-linux-musl
+sudo apt-get install -y musl-tools
+CC=x86_64-linux-musl-gcc cargo build --locked --release --workspace   --target x86_64-unknown-linux-musl
 ```
 
-macOS builds run on an Apple Silicon runner; the Xcode SDK contains both slices,
-so `x86_64-apple-darwin` is built with `cargo build --target ...` without an
-Intel runner.
+`scripts/build.sh` still uses `cross` for local musl cross builds; that is a
+developer convenience, not the release path.
 
 ### Difference from the Go matrix
 
@@ -213,7 +216,11 @@ support and test coverage exist.
 
 ## Docker
 
-The `Dockerfile` is a multi-stage build:
+The release workflow publishes `ghcr.io/<repo>:<tag>` (and `:latest`) as a
+multi-arch manifest: `docker-amd64` builds `linux/amd64` on `ubuntu-latest`,
+`docker-arm64` builds `linux/arm64` on `ubuntu-24.04-arm`, and `docker-merge`
+combines both with `docker manifest create/push`. Both builds run natively —
+no QEMU, no emulation. Locally the `Dockerfile` is a multi-stage build:
 
 1. `chef` installs `cargo-chef` (pinned to `0.1.78`).
 2. `planner` records the dependency recipe from `Cargo.toml` / `Cargo.lock`.

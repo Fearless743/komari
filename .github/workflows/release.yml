@@ -113,9 +113,9 @@ jobs:
                   continue
               for name in message.get("filenames", []):
                   if name.endswith(".rlib"):
-                      found = name
+                    found = name
           if found:
-              print(found)
+            print(found)
           '
           )"
           marker="$(grep -oE 'assets/[A-Za-z0-9._-]+\.(js|css)' \
@@ -155,41 +155,38 @@ jobs:
       matrix:
         # Go also shipped linux/386, linux/riscv64, windows/386 and
         # windows/arm64; see docs/BUILDING.md for the intentional deviation.
+        #
+        # Every matrix entry builds natively on its target architecture:
+        # no cross containers, no QEMU. Linux keeps the musl targets so
+        # the release binaries stay self-contained static-pie executables;
+        # the musl-gcc driver from musl-tools compiles the bundled C code
+        # (SQLite) while the self-contained Rust musl toolchain links.
         include:
           - name: linux-amd64
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            use_cross: true
             extension: ""
           - name: linux-arm64
-            os: ubuntu-latest
+            # Native arm64 Linux runner.
+            os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            use_cross: true
             extension: ""
           - name: darwin-amd64
-            # Intel runner: native x86_64 build, and avoids the arm64 macOS
-            # runner pool that intermittently fails to acquire a machine.
             os: macos-15-intel
             target: x86_64-apple-darwin
-            use_cross: false
             extension: ""
           - name: darwin-arm64
-            # Build on the Intel runner as well: the macOS arm64 hosted-runner
-            # pool intermittently fails to acquire a machine. Xcode ships the
-            # arm64 SDK slice, so cross-compiling from x86_64 is supported.
-            os: macos-15-intel
+            # Native arm64 macOS runner instead of cross-compiling from
+            # Intel.
+            os: macos-14
             target: aarch64-apple-darwin
-            use_cross: false
             extension: ""
           - name: windows-amd64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            use_cross: false
             extension: ".exe"
     env:
       # Relative to crates/komari-web (B14 resolves relative paths there).
-      # This also works inside the cross container, where the repo is mounted
-      # at /project and a host-absolute path would not exist.
       KOMARI_DEFAULT_THEME_DIR: ../../.komari-theme
       TARGET: ${{ matrix.target }}
       NAME: ${{ matrix.name }}
@@ -216,9 +213,12 @@ jobs:
         with:
           key: ${{ matrix.name }}
 
-      - name: Install cross
-        if: matrix.use_cross
-        uses: taiki-e/install-action@cross
+      - name: Install musl toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
 
       - name: Build binary
         shell: bash
@@ -229,12 +229,19 @@ jobs:
           KOMARI_VERSION_HASH: ${{ needs.version.outputs.hash }}
         run: |
           touch crates/komari-cli/src/version.rs
-          if [[ "${{ matrix.use_cross }}" == "true" ]]; then
-            cross build --locked --release --workspace --target "${TARGET}"
-          else
-            cargo build --locked --release --workspace --target "${TARGET}"
+          # Native musl builds compile the bundled C code (SQLite) through
+          # the musl-gcc driver shipped by musl-tools; the Rust musl
+          # toolchain is self-contained and links without a system libc.
+          if [[ "${TARGET}" == *-linux-musl ]]; then
+            cc="${TARGET/-unknown-/-}-musl-gcc"
+            if ! command -v "${cc}" >/dev/null 2>&1; then
+              echo "::error::${cc} not found; the musl-tools install failed?"
+              exit 1
+            fi
+            export CC="${cc}"
           fi
-          if [[ "${{ matrix.use_cross }}" != "true" && "${EXTENSION}" != ".exe" ]] \
+          cargo build --locked --release --workspace --target "${TARGET}"
+          if [[ "${EXTENSION}" != ".exe" ]] \
             && command -v strip >/dev/null 2>&1; then
             strip "target/${TARGET}/release/komari"
           fi
@@ -279,9 +286,9 @@ jobs:
 
           src, dst = sys.argv[1], sys.argv[2]
           with open(src, "rb") as handle:
-              digest = hashlib.sha256(handle.read()).hexdigest()
+            digest = hashlib.sha256(handle.read()).hexdigest()
           with open(dst, "w", encoding="utf-8") as handle:
-              handle.write(f"{digest}  {src.rsplit('/', 1)[-1]}\n")
+            handle.write(f"{digest}  {src.rsplit('/', 1)[-1]}\n")
           PY
           else
             echo "::warning::python not found; skipping checksum for ${NAME}"
@@ -303,13 +310,12 @@ jobs:
             --clobber \
             --repo "${GITHUB_REPOSITORY}"
 
-  docker:
-    name: Publish Docker image
+  docker-amd64:
+    name: Docker image (linux/amd64)
     needs:
       - version
       - test
       - theme
-      - build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release tag
@@ -323,25 +329,23 @@ jobs:
           name: komari-theme
           path: .komari-theme
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build amd64 image for verification
+      - name: Build and push amd64 image
         uses: docker/build-push-action@v6
         with:
           context: .
-          load: true
+          push: true
           platforms: linux/amd64
-          tags: komari:verify
+          tags: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-amd64
           build-args: |
             KOMARI_VERSION=${{ needs.version.outputs.tag }}
             KOMARI_VERSION_HASH=${{ needs.version.outputs.hash }}
             KOMARI_THEME_SRC=.komari-theme
             KOMARI_DEFAULT_THEME_DIR=/src/theme
           cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Verify image contains the embedded theme
         shell: bash
@@ -352,7 +356,7 @@ jobs:
             echo "::error::no asset reference found in .komari-theme/dist/index.html"
             exit 1
           fi
-          cid="$(docker create komari:verify)"
+          cid="$(docker create ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-amd64)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker cp "$cid:/usr/local/bin/komari" "$RUNNER_TEMP/komari-image"
           if ! grep -a -q "$marker" "$RUNNER_TEMP/komari-image"; then
@@ -360,30 +364,35 @@ jobs:
             exit 1
           fi
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+  docker-arm64:
+    name: Docker image (linux/arm64)
+    needs:
+      - version
+      - test
+      - theme
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
 
-      - name: Extract image metadata
-        id: meta
-        uses: docker/metadata-action@v5
+      - name: Download default theme
+        uses: actions/download-artifact@v4
         with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=${{ needs.version.outputs.tag }}
-            type=raw,value=latest
+          name: komari-theme
+          path: .komari-theme
 
-      - name: Build and push image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push arm64 image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/arm64
+          tags: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}-arm64
           build-args: |
             KOMARI_VERSION=${{ needs.version.outputs.tag }}
             KOMARI_VERSION_HASH=${{ needs.version.outputs.hash }}
@@ -391,3 +400,33 @@ jobs:
             KOMARI_DEFAULT_THEME_DIR=/src/theme
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  docker-merge:
+    name: Docker manifest (multi-arch)
+    needs:
+      - docker-amd64
+      - docker-arm64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-arch manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY}"
+          tag="${{ needs.version.outputs.tag }}"
+          # Both architectures were built and pushed natively on their own
+          # runners; merge them into the release tag and `latest` without
+          # QEMU emulation.
+          for suffix in "${tag}" "latest"; do
+            docker manifest create "${repo}:${suffix}" \
+              "${repo}:${tag}-amd64" "${repo}:${tag}-arm64"
+            docker manifest push "${repo}:${suffix}"
+          done
+          echo "published ${repo}:${tag} and ${repo}:latest (amd64 + arm64)"
