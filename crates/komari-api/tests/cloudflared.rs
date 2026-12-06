@@ -372,7 +372,18 @@ fn debug_output_redacts_the_token() {
 fn write_mock_script(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("cloudflared");
-    std::fs::write(&path, body).expect("write mock script");
+    // Stage through a sibling file and install it with an atomic rename:
+    // exec'ing a freshly written file can transiently fail with ETXTBSY
+    // ("Text file busy") on container filesystems, and fsync + rename
+    // leaves a fully committed inode at the final path before the spawn.
+    let staging = dir.join(".cloudflared.staging");
+    {
+        let mut file = std::fs::File::create(&staging).expect("create mock script");
+        use std::io::Write;
+        file.write_all(body.as_bytes()).expect("write mock script");
+        file.sync_all().expect("sync mock script");
+    }
+    std::fs::rename(&staging, &path).expect("install mock script");
     let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&path, permissions).expect("chmod mock script");

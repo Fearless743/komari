@@ -503,10 +503,15 @@ impl Cloudflared {
             // If the supervisor task is aborted (for example while the Tokio
             // runtime is shutting down), Tokio still kills the child.
             .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|source| CloudflaredError::Spawn {
-            path: binary_path.clone(),
-            source,
-        })?;
+        let mut child = match spawn_with_exec_retry(&mut command).await {
+            Ok(child) => child,
+            Err(source) => {
+                return Err(CloudflaredError::Spawn {
+                    path: binary_path.clone(),
+                    source,
+                });
+            }
+        };
         let pid = child.id();
 
         if let Some(stdout) = child.stdout.take() {
@@ -635,6 +640,40 @@ fn redact_secret(line: &str, token: &str) -> String {
     } else {
         line.replace(token, "<redacted>")
     }
+}
+
+/// Spawn the child, retrying transient "Text file busy" (ETXTBSY) failures.
+///
+/// Container filesystems (overlayfs in particular) can briefly report a
+/// freshly installed binary as busy right after writeback; retrying the
+/// exec is the standard mitigation and costs nothing when it never fires.
+async fn spawn_with_exec_retry(command: &mut Command) -> io::Result<Child> {
+    let mut last = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(source) => {
+                if !is_executable_busy(&source) {
+                    return Err(source);
+                }
+                last = Some(source);
+            }
+        }
+    }
+    Err(last.expect("at least one spawn attempt ran"))
+}
+
+#[cfg(unix)]
+fn is_executable_busy(source: &io::Error) -> bool {
+    source.raw_os_error() == Some(26) // ETXTBSY
+}
+
+#[cfg(not(unix))]
+fn is_executable_busy(_source: &io::Error) -> bool {
+    false
 }
 
 async fn supervise(
