@@ -22,6 +22,25 @@ Callers must treat a successful `delete_record` as provider-specific and must
 not assume that an `empty` provider or a no-op provider deleted a record. This
 API is intentionally an extension and is **not** part of Go feature parity.
 
+## Non-Go extension: immediate sync on IP change
+
+Go only synchronizes clients on the `ddns_sync_interval` schedule. The Rust
+panel additionally triggers a per-client sync the moment `uploadBasicInfo`
+reports a changed `ipv4`/`ipv6` (the only path through which the panel learns
+about an agent's egress address):
+
+- `komari-api`'s basic-info handler compares the row before and after the
+  patch and spawns `DdnsService::sync_client(.., "ip_change", false)` when an
+  address changed;
+- the service still skips clients without DDNS enabled and addresses that did
+  not change, so the trigger is idempotent and adds no provider traffic when
+  nothing moved;
+- the agent re-uploads basic information immediately after a WebSocket
+  reconnect (60 s cooldown), because a reconnect is its strongest signal
+  that the egress IP changed.
+
+`ddns_sync_history.triggered_by` records `"ip_change"` for these runs.
+
 ## Public API redaction (intentional Go deviation)
 
 The database column `ddns_providers.addition` stores the complete provider

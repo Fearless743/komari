@@ -302,3 +302,72 @@ async fn basic_info_rejects_invalid_numeric_fields() {
             .contains("cpu_cores must be non-negative")
     );
 }
+
+#[tokio::test]
+async fn basic_info_ip_change_triggers_immediate_ddns_sync() {
+    let (state, app) = app();
+    state.db.config().set("ddns_enabled", &true).unwrap();
+    state.ddns.load_provider("empty", "{}").unwrap();
+
+    let client = create_client(&state, "ddns-node");
+    state
+        .db
+        .clients()
+        .patch(
+            &client.uuid,
+            &komari_db::ClientPatch {
+                ddns_enabled: Some(true),
+                ddns_hostname: Some("node.example.com".to_owned()),
+                ..komari_db::ClientPatch::default()
+            },
+        )
+        .unwrap();
+
+    // 首次上传建立基线地址。
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            &uri(&client.token),
+            Body::from(json!({"ipv4": "203.0.113.7"}).to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 出口 IP 变化：基础信息上传应立即触发一次 DDNS 同步。
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            &uri(&client.token),
+            Body::from(json!({"ipv4": "198.51.100.9"}).to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut entries = Vec::new();
+    for _ in 0..40 {
+        entries = state.db.ddns().history(&client.uuid, 10).unwrap();
+        if entries
+            .iter()
+            .any(|entry| entry.triggered_by == "ip_change")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.triggered_by == "ip_change"),
+        "IP change should trigger an immediate DDNS sync"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.status == "success" && entry.ipv4 == "198.51.100.9"),
+        "the synced history should carry the new address"
+    );
+}

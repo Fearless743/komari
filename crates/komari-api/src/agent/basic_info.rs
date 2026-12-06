@@ -111,8 +111,25 @@ pub async fn upload_basic_info(State(state): State<ApiState>, request: Request) 
         }
     };
 
+    // 基础信息上传是面板感知客户端出口 IP 变化的唯一入口：记录 patch 前的
+    // 地址，变化后立即触发该客户端的 DDNS 同步，不再等下一个 `ddns_sync_interval`
+    // 周期（`sync_client` 内部仍会跳过未启用 DDNS 或地址未变化的客户端）。
+    let previous = state.db.clients().get(&uuid).ok().flatten();
+
     match state.db.clients().patch(&uuid, &patch) {
-        Ok(_) => (StatusCode::OK, status_success()).into_response(),
+        Ok(_) => {
+            if let (Some(previous), Ok(Some(client))) = (previous, state.db.clients().get(&uuid)) {
+                let ip_changed = previous.ipv4.trim() != client.ipv4.trim()
+                    || previous.ipv6.trim() != client.ipv6.trim();
+                if ip_changed {
+                    let service = state.ddns.clone();
+                    tokio::spawn(async move {
+                        let _ = service.sync_client(&client, "ip_change", false).await;
+                    });
+                }
+            }
+            (StatusCode::OK, status_success()).into_response()
+        }
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             basic_info_error(error.to_string()),
