@@ -470,11 +470,11 @@ jobs:
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
           tag="${{ needs.version.outputs.tag }}"
           # Both architectures were built and pushed natively on their own
-          # runners; merge them into the release tag and `latest` without
-          # QEMU emulation.
+          # runners; merge them into the release tag and `latest`. buildx
+          # pushes each per-arch image as its own manifest list, so use
+          # imagetools create (docker manifest create refuses lists).
           for suffix in "${tag}" "latest"; do
-            docker manifest create "${repo}:${suffix}" \
+            docker buildx imagetools create -t "${repo}:${suffix}" \
               "${repo}:${tag}-amd64" "${repo}:${tag}-arm64"
-            docker manifest push "${repo}:${suffix}"
           done
           echo "published ${repo}:${tag} and ${repo}:latest (amd64 + arm64)"
